@@ -282,6 +282,8 @@ Konsekuensinya: input mentah yang sama (mis. nomor telepon yang sama) selalu men
 
 Dikirim sebagai string JSON (satu atribut string, konvensi yang sama dengan `threads`), hanya bila ada, maksimum 64 frame. `is_app` dihitung SDK dengan aturan yang sama dengan `threads`. Backend memakai `binary_images` event yang sama untuk menyimbolkannya; untuk `crash_type: "exception"` ia adalah sumber frame yang lebih tepat daripada stack thread yang crash.
 
+**Frame native Android (apm-backend feat-031, sejak 2026-12-08).** Untuk crash native (tombstone sistem), SDK Android mengisi `instruction_addr` = pc, `object_addr` = alamat muat library (pc − `rel_pc`), `object_name` = nama library, dan `binary_images[].uuid` = build id ELF. Bila `.so` dengan build id itu sudah diunggah (§8), Read API mengembalikan frame `is_app`-nya dengan bentuk yang sama seperti frame iOS yang tersimbolikasi: `symbol_name` (C/C++ dengan scope, mis. `apm::demo::Engine::run`, tanpa daftar argumen), `file`, `line`, `inlined`, `symbolication_status` (`symbolicated` / `pending` / `unresolved`); rantai inline dipecah menjadi beberapa frame (terdalam dulu), `index` dinomori ulang, `object_name` tetap nama library. Alamat yang dicari adalah `instruction_addr − object_addr` di ruang alamat file itu sendiri, tanpa penyesuaian return address (unwinder Android sudah melakukannya). `.so` tingkat `SYMBOL_TABLE` hanya memberi nama fungsi (nama C++ tetap ter-mangle). Frame library yang `.so`-nya belum diunggah, dan event yang tidak satu pun library-nya punya `.so`, dikembalikan persis seperti diterima, tanpa status.
+
 **Frame JVM Android dan retrace (apm-backend feat-029, sejak 2026-12-08).** Untuk crash JVM, SDK Android mengisi `object_name` = nama class, `symbol_name` = nama method, `file` dan `line` saat capture, tanpa `object_addr`/`instruction_addr` dan tanpa `binary_images`. Pada build release nama-nama itu hasil obfuscation R8 (`a.b.c`, `SourceFile`). Bila `mapping.txt` rilis yang sama (`app.version` + `app.build`, §8) sudah diunggah, Read API mengembalikan frame itu ter-retrace dengan bentuk yang sama seperti frame iOS yang tersimbolikasi: `object_name`, `symbol_name`, `file`, `line` diganti nilai aslinya, ditambah `inlined` dan `symbolication_status`; satu frame yang berisi rantai inline dipecah menjadi beberapa frame (terdalam dulu) dan `index` dinomori ulang. `symbolication_status`: `symbolicated`, `pending` (worker belum memprosesnya) atau `unresolved` (mapping tidak bisa menjawabnya dengan pasti). Frame yang class-nya tidak ada di mapping (`java.*`, `android.*`) dikembalikan apa adanya tanpa status, dan event yang rilisnya tidak punya mapping dikembalikan persis seperti yang diterima. `is_app` tidak diubah. Data event mentah tidak pernah ditulis ulang.
 
 #### 4.3.2 Bentuk `binary_images`
@@ -542,7 +544,7 @@ Semua field baru bersifat aditif dan **hanya muncul bila berlaku** (kecuali `fin
 
 ## 8. `POST /v1/apps/{id}/symbols`
 
-Upload dari CI, **bukan dari device**. Satu endpoint untuk kedua platform (apm-backend `cmd/symbolupload`, feat-018 dan feat-029; route dan kredensial disatukan 2026-11-27, menggantikan bentuk lama `POST /v1/symbols` multipart yang tidak pernah diimplementasikan).
+Upload dari CI, **bukan dari device**. Satu endpoint untuk kedua platform (apm-backend `cmd/symbolupload`, feat-018, feat-029 dan feat-031; route dan kredensial disatukan 2026-11-27, menggantikan bentuk lama `POST /v1/symbols` multipart yang tidak pernah diimplementasikan).
 
 - **Autentikasi:** header `X-APM-Upload-Token`, token upload yang diterbitkan per app dengan `keyctl upload-token issue --app=<id>`. Terpisah dari kunci app (`X-APM-Key`, SEC-13) dan dari token baca; keduanya ditolak di sini. Token untuk app lain → `404`.
 - **Body:** file mentah (bukan multipart). Rilis dan platform ada di query string.
@@ -551,6 +553,7 @@ Upload dari CI, **bukan dari device**. Satu endpoint untuk kedua platform (apm-b
 |---|---|---|---|
 | iOS | tanpa `platform`, atau `platform=ios`; opsional `bundle_id`, `version`, `build`; header opsional `X-Symbol-UUID` | satu file DWARF Mach-O dari `<app>.dSYM/Contents/Resources/DWARF/<nama>` | `(app_id, uuid)` per slice arsitektur, dibaca dari `LC_UUID` file itu |
 | Android | `platform=android`, **wajib** `version` dan `build` (maks. 128 byte masing-masing) | `mapping.txt` dari build release R8 | `(app_id, version, build)`, plus `map_id` dari header `# pg_map_id:` bila ada |
+| Android native | `platform=android-native`, tanpa query lain | satu file **ELF `.so` unstripped** per request, dari `native-debug-symbols.zip` keluaran AGP (`debugSymbolLevel = FULL`; `SYMBOL_TABLE` juga diterima, hanya nama fungsi) | `(app_id, build_id)`, `build_id` dibaca server dari `.note.gnu.build-id` dalam bentuk `binary_images[].uuid` event Android (hex huruf kecil, tanpa tanda hubung). Tanpa field ABI: build id sudah berbeda per ABI |
 
 Untuk Android, `version` dan `build` **harus** sama dengan `app.version` / `app.build` yang dikirim event (`versionName` / `versionCode` yang diberikan ke `ApmConfig`), karena mapping tidak punya UUID: rilis itulah satu-satunya cara mencocokkan crash dengan mapping-nya.
 
@@ -558,16 +561,16 @@ Untuk Android, `version` dan `build` **harus** sama dengan `app.version` / `app.
 
 | Kode | Arti |
 |---|---|
-| `200` | `{"results":[…]}`, tiap hasil `status: "uploaded"` atau `"already_present"` (file yang sama persis sudah tersimpan: aman diulang dari CI) |
-| `400` | `not_dwarf_macho` / `uuid_mismatch` (iOS); `not_r8_mapping` / `missing_release` / `release_too_long` / `uuid_not_applicable` (Android); `unsupported_platform` |
+| `200` | `{"results":[…]}`, tiap hasil `status: "uploaded"` atau `"already_present"` (file yang sama persis sudah tersimpan: aman diulang dari CI). Untuk `android-native` hasilnya `{platform, build_id, arch, so_name, has_dwarf, status}` |
+| `400` | `not_dwarf_macho` / `uuid_mismatch` (iOS); `not_r8_mapping` / `missing_release` / `release_too_long` / `uuid_not_applicable` (Android); `not_elf_shared_object` / `no_build_id` / `no_symbols` (file stripped: tanpa `.symtab` dan tanpa DWARF) / `uuid_not_applicable` (Android native); `unsupported_platform` |
 | `401` | Token tidak ada atau tidak dikenal |
 | `404` | Token sah, tetapi untuk app lain |
-| `409` | Identitas yang sama sudah punya file **lain** (`uuid_conflict` / `mapping_conflict`). File lama tidak pernah ditimpa diam-diam, karena crash yang sudah dibaca dengannya harus tetap terbaca sama |
+| `409` | Identitas yang sama sudah punya file **lain** (`uuid_conflict` / `mapping_conflict` / `build_id_conflict`). File lama tidak pernah ditimpa diam-diam, karena crash yang sudah dibaca dengannya harus tetap terbaca sama |
 | `413` | Body melebihi 500 MB |
 
 > **Status Android (2026-12-08):** `mapping.txt` diterima, disimpan, dan **dipakai** untuk me-retrace frame JVM di issue detail (bentuknya di §4.3.1). Crash yang datang sebelum mapping-nya diunggah ikut di-retrace begitu mapping tiba. Belum: nama exception di judul issue tetap nama hasil R8 (bagian dari fingerprint v1, jadi mengubahnya mengubah grouping), dan grouping Android tetap v1.
 
-> **Android native `.so` (direncanakan, belum diimplementasikan — apm-backend feat-031, kontrak diputuskan 2026-12-07).** Retrace `mapping.txt` sudah ada (2026-12-08), jadi fitur ini tidak lagi terblokir. Bentuk yang sudah disepakati: `platform=android-native` pada route yang sama dan token yang sama, body satu file **ELF `.so` unstripped** per request (dari `native-debug-symbols.zip` keluaran AGP, `debugSymbolLevel = FULL`), identitas `(app_id, build_id)` dengan `build_id` dibaca server dari `.note.gnu.build-id` dalam bentuk yang sama dengan `binary_images[].uuid` event Android (hex huruf kecil, tanpa tanda hubung). Tanpa field ABI, karena build id sudah berbeda per ABI. File tanpa build id atau tanpa symbol table ditolak `400`. `.so` vendor tanpa symbol dilewati task CI dengan peringatan, tidak menggagalkan build. Sampai fitur ini ada, server menjawab `platform=android-native` dengan `400 unsupported_platform`. Jalur iOS tidak berubah.
+> **Status Android native (2026-12-08, apm-backend feat-031):** `.so` diterima dan **dipakai** untuk menyimbolkan frame native app di issue detail (bentuknya di §4.3.1). Crash yang datang sebelum `.so`-nya diunggah ikut tersimbolkan begitu file tiba. Hanya frame `is_app` (library di direktori instalasi app); `/system`, `/apex`, `/vendor` tidak pernah disentuh. `.so` vendor tanpa symbol dilewati task CI dengan peringatan, tidak menggagalkan build; frame-nya tetap library + alamat. Grouping crash native Android tetap v1 (frame tersimbolkan hanya untuk tampilan). Jalur iOS tidak berubah.
 
 > **Gate rilis:** pipeline CI harus **gagal** jika upload symbol gagal. Tanpa symbol, crash report tidak terbaca dan datanya praktis hilang — dan baru ketahuan berminggu-minggu kemudian saat ada yang mencoba membaca crash.
 
@@ -612,6 +615,9 @@ Autentikasi **terpisah** dari ingestion — sesi user / SSO, bukan `X-APM-Key`.
 | `GET /v1/apps/{id}/users/{user_ref}` | Ringkasan user + timeline sesi (layar User Lookup). Tiap sesi membawa `outcome` (`crashed` \| `hang` \| `errors` \| `clean`), `crashes`, `hangs` (field `hangs` hanya dari apm-backend), `timeline` (dari event tersimpan) dan `breadcrumbs` — lihat catatan di bawah. |
 | `GET /v1/apps/{id}/issues/{issue_id}/users` | User yang terdampak satu issue dalam satu jendela, satu halaman per permintaan (daftar di balik angka `users_affected` pada detail issue). Parameter `days`, `limit`, `cursor`. **Hanya ada di apm-backend**, pilot tidak punya — lihat catatan di bawah. |
 | `GET /v1/apps/{id}/integration` | Data peringatan integrasi (`04` §3.8): `user_id_source`, `sdk_health`, versi SDK terpasang vs terbaru, dan status symbolication. Setiap blok membawa `available` — bila `false`, kondisi itu **belum bisa dinyatakan** dan Frontend tidak boleh menampilkannya sebagai "aman". |
+| `GET /v1/apps/{id}/devices` | **DRAFT 2026-12-08, belum disetujui.** Crash-free per model perangkat atau per versi OS (halaman Devices, FE-24). Hanya apm-backend — lihat catatan "Halaman ANALYZE" di bawah. |
+| `GET /v1/apps/{id}/releases` | **DRAFT 2026-12-08, belum disetujui.** Kesehatan satu rilis (versi + build) dibanding semua rilis lain, plus issue baru dan regresi di rilis itu (halaman Releases, FE-12). Hanya apm-backend. |
+| `GET /v1/apps/{id}/performance` | **DRAFT 2026-12-08, belum disetujui.** Waktu app start, hang, dan 5 endpoint paling lambat (halaman Performance, FE-25). Hanya apm-backend. |
 | `PATCH /v1/issues/{id}` | Ubah status (triaged / resolved / ignored) |
 | `GET/POST /v1/apps/{id}/alerts` | Konfigurasi alert |
 
@@ -712,6 +718,53 @@ Autentikasi **terpisah** dari ingestion — sesi user / SSO, bukan `X-APM-Key`.
 > | `all_active_versions_affected` | `true` bila **seluruh** versi aktif terdampak |
 >
 > Field terakhir itu yang mengubah callout "likely cause" (FE-11) dari dugaan menjadi kesimpulan berbukti: kegagalan yang melonjak di **semua versi aplikasi sekaligus** tidak mungkin berasal dari rilis baru — polanya menunjuk ke perubahan di sisi server (rotasi sertifikat terhadap klien yang mem-pin). Sebaliknya, kegagalan yang hanya muncul di satu versi menunjuk ke regresi di versi itu. Tanpa pembanding ini, Frontend hanya bisa menyatakan dugaan.
+
+> **Halaman ANALYZE — Devices, Releases, Performance (DRAFT 2026-12-08, diusulkan Jovanes Jovanotti selaku owner; menunggu review owner + Ade Anugerah; apm-backend feat-037/038/039).** Tiga endpoint baca baru untuk tiga halaman yang selama ini nonaktif di sidebar. Semuanya **aditif** (§11): tidak ada field lama yang berubah, tidak ada migrasi (`device_model`, `os_version`, `app_version`, `app_build`, `hang_duration_ms` dan `lifecycle.duration_ms` sudah tersimpan). Hanya apm-backend; pilot tidak punya, tidak ada oracle paritas. Aturan bersama ketiganya:
+>
+> - **Parameter `days`** (default 7, 1..retensi; di luar rentang → `400`) dan **`real_users_only`** (default `true`), sama dengan `overview`. Viewer role cukup.
+> - **Definisi sama dengan `overview`, tidak ditulis ulang.** Crash menurut §4.3 (hang bukan crash), penyebut sesi/user dan pembulatan 2 desimal sama dengan `crash_free_*` di atas, sehingga angka halaman ini tidak bisa berbeda dari Overview untuk jendela dan filter yang sama.
+> - **`null` berarti "belum bisa dinyatakan"**, bukan 0 atau 100 (prinsip `04` §3.8). Frontend menampilkannya "—".
+>
+> **`GET /v1/apps/{id}/devices`** — parameter tambahan `group` = `model` (default) \| `os`. Satu baris per `device_model` (atau per `os_version`), urut `sessions` menurun:
+>
+> | Field | Arti |
+> |---|---|
+> | `key` | `device_model` atau `os_version` mentah (mis. `iPhone11,8`). **Nama yang mudah dibaca (iPhone XR) bukan urusan API** — daftar tetap di backoffice. Event tanpa nilai masuk ke `key: null`. |
+> | `sessions`, `share` | Sesi dalam jendela, dan persentasenya dari seluruh sesi (jumlah `share` = 100) |
+> | `crash_free_sessions` | Seperti `overview`, dihitung dalam grup itu. **`null` bila grup punya < 50 sesi** — angka dari sampel sekecil itu menyesatkan (1 crash dari 3 sesi terbaca 66,67%). |
+> | `issues` | Jumlah issue berbeda yang punya ≥1 event crash di grup itu |
+>
+> Respons: `app_id`, `window_days`, `real_users_only`, `group`, `app_crash_free_sessions` (nilai seluruh app, untuk tanda "di bawah rata-rata"), `min_sessions` (= 50), `rows`. **Tidak ada di v1:** filter per platform, grafik per grup, tautan baris ke daftar issue.
+>
+> **`GET /v1/apps/{id}/releases`** — **rilis = pasangan `app_version` + `app_build`** (keputusan owner 2026-12-08), karena TestFlight memakai ulang string versi untuk build berbeda. Parameter tambahan `version` dan `build` (keduanya kosong = rilis terbaru menurut `first_seen`; `version` tanpa `build` → `400`). Event tanpa `app_build` membentuk rilis `{version, build: null}` (UI "—").
+>
+> | Field | Arti |
+> |---|---|
+> | `releases` | Daftar untuk pemilih: `{version, build, first_seen}` per rilis yang mengirim event dalam jendela, urut `first_seen` menurun |
+> | `selected` | `{version, build, first_seen}` rilis yang dijawab |
+> | `active_users_share`, `active_users` | Persentase dan jumlah user dalam jendela yang punya event dari rilis ini |
+> | `this.crash_free_users`, `this.crash_free_sessions` | Untuk rilis terpilih saja |
+> | `others.crash_free_users`, `others.crash_free_sessions` | Untuk **semua rilis lain digabung**. Seluruh blok `others` bernilai **`null`** bila hanya ada satu rilis dalam jendela — bukan error, bukan 100. |
+> | `delta.crash_free_users`, `delta.crash_free_sessions` | `this − others` dalam poin persen; `null` bila salah satunya `null` |
+> | `issues` | Issue **baru** dan **regresi** di rilis ini, urut `users_affected` menurun, maksimum 20: `{id, title, kind, crashes, users_affected}`. `kind` = `new` (issue ini tidak punya event dari rilis mana pun yang `first_seen`-nya lebih awal) \| `regressed` (flag `regressed` yang sudah ada, apm-backend feat-021). Mengikuti saklar grouping seperti daftar issue (§6.1). |
+>
+> Respons juga membawa `app_id`, `window_days`, `real_users_only`. "Semua issue di versi ini" adalah daftar issue yang sudah ada dengan filter versinya (FE-04) — **tidak ada endpoint baru untuk itu.** **Tidak ada di v1:** pemilih A-vs-B, grafik per waktu, delta freeze-free / error rate / network, tabel Top 10.
+>
+> **`GET /v1/apps/{id}/performance`** — tiga blok, masing-masing bisa `null` sendiri-sendiri:
+>
+> | Field | Arti |
+> |---|---|
+> | `app_start.median_ms` | Median `duration_ms` event `lifecycle` `state: cold_start` (§4.6) dalam jendela, semua rilis |
+> | `app_start.latest_median_ms`, `app_start.latest` | Median yang sama untuk rilis terbaru saja (`{version, build}`, definisi rilis sama dengan `releases`) |
+> | `app_start.previous_median_ms`, `app_start.delta_pct` | Median jendela sebelumnya dengan panjang sama, dan perubahan dalam persen (negatif = lebih cepat) |
+> | `app_start.daily` | `[{date, median_ms}]` per hari UTC untuk grafik; hari tanpa event `median_ms: null` |
+> | `hangs.per_1000_sessions`, `hangs.previous_per_1000_sessions` | Event hang (`crash_type: hang`, recovered **dan** unresolved — bukan hanya freeze) per 1.000 sesi, penyebut sesi sama dengan `crash_free_sessions` |
+> | `hangs.median_duration_ms` | Median `hang_duration_ms` dari hang yang membawanya; hang tanpa field itu tidak ikut |
+> | `slowest_endpoints` | 5 route teratas menurut `p50` dari query route breakdown endpoint `network` (apm-backend feat-012) — definisi `requests`, `failure_rate` dan persentil persis seperti catatan network di atas: `{host, route, requests, p50_ms, success_rate}` dengan `success_rate = 100 − failure_rate`. Route dengan < 20 request tidak masuk. |
+>
+> Blok `app_start` bernilai **`null`** bila tidak ada satu pun event `cold_start` dalam jendela. Ini keadaan klik iDM hari ini: SDK hanya mengirim `cold_start` bila app host memanggil `recordFirstFrame()` (§4.6), dan klik iDM belum memanggilnya. Frontend wajib menjelaskan sebabnya, bukan menampilkan "0 ms" atau kartu kosong tanpa keterangan. **Tidak ada di v1:** pemilih versi, tabel cold start per versi, p95/p99, tabel endpoint lengkap (itu halaman Network).
+>
+> **Pertanyaan untuk review (Ade):** (1) ambang 50 sesi untuk Devices dan 20 request untuk endpoint — cukup, atau ikuti angka yang sudah dipakai di tempat lain? (2) apakah event Android ANR (yang menurut feat-040 dihitung sebagai hang) ikut ke `hangs` di Performance tanpa perubahan lain? (3) bagaimana Android mengisi `app_build` (versionCode?) — supaya definisi rilis sama di dua platform.
 
 ---
 
