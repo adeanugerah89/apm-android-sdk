@@ -215,8 +215,9 @@ Konsekuensinya: input mentah yang sama (mis. nomor telepon yang sama) selalu men
 >
 > **Definisi crash tunggal, dan hang dihitung terpisah (2026-10-22).** `type: "crash"` hanyalah saluran di kabel — hang ikut lewat situ — sedangkan apa yang sebenarnya dialami ditentukan `attrs.crash_type`. Satu definisi, dipakai semua penghitung (crash-free sessions/users, daftar user, outcome sesi):
 >
-> - **crash** = `type = 'crash'` **dan** `crash_type <> 'hang'` **dan** `is_fatal` bukan `false` eksplisit (`crash_type` yang tidak ada, atau `is_fatal` yang tidak ada/rusak, tetap crash — aturan default-fatal di atas);
+> - **crash** = `type = 'crash'` **dan** `crash_type` bukan `hang`/`anr` **dan** `is_fatal` bukan `false` eksplisit (`crash_type` yang tidak ada, atau `is_fatal` yang tidak ada/rusak, tetap crash — aturan default-fatal di atas);
 > - **hang** = `type = 'crash'` dan `crash_type = 'hang'`, baik `recovered` maupun `unresolved`. Hang **dihitung terpisah** (`hangs`), tidak pernah masuk `crashes`/`crash_sessions`/crash-free.
+> - **ANR Android adalah hang (2026-12-08, apm-backend feat-040).** `crash_type: "anr"` dari `AnrWatchdog` apm-android-sdk (main thread macet ≥ 5 detik, dikirim saat terdeteksi, `is_fatal: false`, tanpa `hang_resolution`) adalah kembaran `MainThreadHang` iOS (MOB-18 menyebut keduanya bersama). Jadi **hang** = `crash_type` `hang` **atau** `anr`: ANR masuk `hangs`, tidak pernah crash apa pun nilai `is_fatal`-nya, dan bukan freeze karena tidak membawa `hang_resolution`. Sebelum ini `anr` lolos dari kedua definisi dan ANR Android tidak terhitung di metrik mana pun. Pilot tidak terpengaruh: ia sudah mengecualikan `is_fatal=false` dari crash-free dan tidak punya konsep hang.
 >
 > Sebelum ini tiga penghitung menulis `type = 'crash'` sendiri-sendiri: daftar user menampilkan "Crashes 3" untuk user yang hanya punya tiga `MainThreadHang`, dan outcome sesi menjadi `crashed` karena hang. `RecrashedCrash` (`crash_type: exception`, `is_fatal: true`) tetap crash. Pengelompokan issue tidak berubah: hang tetap issue (v1) bertipe `crash`. Sumber keputusan, audit semua query, dan paritas dengan pilot: `apm-backend/CONSTITUTION.md`, entri 2026-10-22. Implementasi: apm-backend `da16e39` (`internal/readapi/crash_definition.go`), apm-backoffice `fb0b0ac`.
 >
@@ -280,6 +281,8 @@ Konsekuensinya: input mentah yang sama (mis. nomor telepon yang sama) selalu men
 ```
 
 Dikirim sebagai string JSON (satu atribut string, konvensi yang sama dengan `threads`), hanya bila ada, maksimum 64 frame. `is_app` dihitung SDK dengan aturan yang sama dengan `threads`. Backend memakai `binary_images` event yang sama untuk menyimbolkannya; untuk `crash_type: "exception"` ia adalah sumber frame yang lebih tepat daripada stack thread yang crash.
+
+**Frame JVM Android dan retrace (apm-backend feat-029, sejak 2026-12-08).** Untuk crash JVM, SDK Android mengisi `object_name` = nama class, `symbol_name` = nama method, `file` dan `line` saat capture, tanpa `object_addr`/`instruction_addr` dan tanpa `binary_images`. Pada build release nama-nama itu hasil obfuscation R8 (`a.b.c`, `SourceFile`). Bila `mapping.txt` rilis yang sama (`app.version` + `app.build`, §8) sudah diunggah, Read API mengembalikan frame itu ter-retrace dengan bentuk yang sama seperti frame iOS yang tersimbolikasi: `object_name`, `symbol_name`, `file`, `line` diganti nilai aslinya, ditambah `inlined` dan `symbolication_status`; satu frame yang berisi rantai inline dipecah menjadi beberapa frame (terdalam dulu) dan `index` dinomori ulang. `symbolication_status`: `symbolicated`, `pending` (worker belum memprosesnya) atau `unresolved` (mapping tidak bisa menjawabnya dengan pasti). Frame yang class-nya tidak ada di mapping (`java.*`, `android.*`) dikembalikan apa adanya tanpa status, dan event yang rilisnya tidak punya mapping dikembalikan persis seperti yang diterima. `is_app` tidak diubah. Data event mentah tidak pernah ditulis ulang.
 
 #### 4.3.2 Bentuk `binary_images`
 
@@ -562,7 +565,9 @@ Untuk Android, `version` dan `build` **harus** sama dengan `app.version` / `app.
 | `409` | Identitas yang sama sudah punya file **lain** (`uuid_conflict` / `mapping_conflict`). File lama tidak pernah ditimpa diam-diam, karena crash yang sudah dibaca dengannya harus tetap terbaca sama |
 | `413` | Body melebihi 500 MB |
 
-> **Status Android (2026-11-27):** `mapping.txt` diterima dan disimpan, tetapi **belum dipakai** untuk men-deobfuscate frame. Retrace adalah separuh kedua feat-029 dan belum dikerjakan; sampai itu ada, frame Android di issue detail tetap nama hasil R8.
+> **Status Android (2026-12-08):** `mapping.txt` diterima, disimpan, dan **dipakai** untuk me-retrace frame JVM di issue detail (bentuknya di §4.3.1). Crash yang datang sebelum mapping-nya diunggah ikut di-retrace begitu mapping tiba. Belum: nama exception di judul issue tetap nama hasil R8 (bagian dari fingerprint v1, jadi mengubahnya mengubah grouping), dan grouping Android tetap v1.
+
+> **Android native `.so` (direncanakan, belum diimplementasikan — apm-backend feat-031, kontrak diputuskan 2026-12-07).** Retrace `mapping.txt` sudah ada (2026-12-08), jadi fitur ini tidak lagi terblokir. Bentuk yang sudah disepakati: `platform=android-native` pada route yang sama dan token yang sama, body satu file **ELF `.so` unstripped** per request (dari `native-debug-symbols.zip` keluaran AGP, `debugSymbolLevel = FULL`), identitas `(app_id, build_id)` dengan `build_id` dibaca server dari `.note.gnu.build-id` dalam bentuk yang sama dengan `binary_images[].uuid` event Android (hex huruf kecil, tanpa tanda hubung). Tanpa field ABI, karena build id sudah berbeda per ABI. File tanpa build id atau tanpa symbol table ditolak `400`. `.so` vendor tanpa symbol dilewati task CI dengan peringatan, tidak menggagalkan build. Sampai fitur ini ada, server menjawab `platform=android-native` dengan `400 unsupported_platform`. Jalur iOS tidak berubah.
 
 > **Gate rilis:** pipeline CI harus **gagal** jika upload symbol gagal. Tanpa symbol, crash report tidak terbaca dan datanya praktis hilang — dan baru ketahuan berminggu-minggu kemudian saat ada yang mencoba membaca crash.
 
@@ -581,6 +586,10 @@ SDK mengambil konfigurasi remote saat startup, dengan cache lokal dan fallback k
 ```
 
 `enabled: false` berfungsi sebagai **kill switch** — memungkinkan menonaktifkan SDK di seluruh app tanpa rilis baru. Wajib ada sebelum rollout ke tim lain.
+
+> **`sampling` belum aktif di kedua SDK (keputusan 2026-12-07, apm-backend feat-036 / MOB-22).** iOS dan Android membaca nilainya tetapi tidak membuang event apa pun. Selama ini berlaku, nilai `sampling` di server **tidak boleh** diturunkan di bawah `1.0`: tidak ada field yang memberi tahu Read API rate-nya, sehingga semua hitungan akan terlalu kecil. Rancangan untuk saat sampling dibutuhkan (`02` §3.6: bila proyeksi volume melebihi kapasitas): atribut `sample_rate` **per event** (absen = `1.0`, jadi event lama tetap terhitung persis), satu undian per request untuk `network` dan `network_failure`-nya, kegagalan transport selalu `1.0`, dan `sampling.breadcrumb` tidak berlaku karena breadcrumb ikut di ring buffer crash, bukan sebagai event.
+>
+> **Tidak ada field rotasi app key (keputusan 2026-12-07, apm-backend feat-035 / SEC-14 ditunda).** Satu `app_id` bisa dipakai build iOS dan Android sekaligus, dan SDK yang tidak mengenal field baru akan mengabaikannya. Rotasi lewat config hanya dibangun bila kedua SDK mendukungnya dalam rilis yang sama. Sampai itu, key yang bocor diganti dengan `keyctl issue`, rilis app baru, lalu `keyctl revoke`.
 
 ---
 
