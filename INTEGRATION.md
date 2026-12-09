@@ -149,6 +149,24 @@ first mapping must keep reading the same.
 The task **fails the build** if the upload fails — deliberately (`01` §8). A release that ships
 without symbols produces crash reports nobody can read, and that is only discovered weeks later.
 
+**If your app has native code (NDK, or a library that ships `.so` files)**, also set this on the release
+build type, so native crashes read back with function, file and line:
+
+```kotlin
+android {
+    buildTypes {
+        release {
+            ndk { debugSymbolLevel = "FULL" }
+        }
+    }
+}
+```
+
+`uploadSymbols` then also uploads every unstripped `.so` from AGP's `native-debug-symbols.zip`, matched to
+crashes by the build id inside the file (no version or build needed). A vendor library that ships stripped
+is skipped with a warning, because there is nothing to upload for it. Without `debugSymbolLevel` the task
+fails when your APK contains `.so` files; an app with no native code is not affected.
+
 ---
 
 ## Optional API

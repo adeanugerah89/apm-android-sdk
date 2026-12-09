@@ -1562,3 +1562,19 @@ half done; the code, tests and decisions stand as recorded on 2026-10-02/06.
   code (401) is readable — both pieces are needed, checked against the real service.
 - **Not decided here:** retrace and its frame shape, which are apm-backend's (feat-029 second half).
 
+
+### 2026-12-09 · A23: native `.so` upload is part of the same symbol gate
+- **Decision:** `:app:uploadNativeSymbols` uploads every `.so` of AGP's `native-debug-symbols.zip` (release
+  `ndk { debugSymbolLevel = "FULL" }`) to `POST <base>/v1/apps/<app_id>/symbols?platform=android-native`, one file per
+  request, raw body, same `X-APM-Upload-Token`, `Content-Length` + `Expect: 100-continue` — apm-backend feat-031's contract
+  (its CONSTITUTION 2026-12-07). No version, build or ABI: the server keys the file by the build id it reads from it.
+- **One gate, not two.** `:app:uploadSymbols` depends on it, so a CI (ours or an adopter's) that already runs
+  `uploadSymbols` cannot ship a release whose native crashes nobody can read.
+- **Only `no_symbols` is skipped** (with a warning, repeated in the summary line so `-q` shows it): a vendor library shipped
+  stripped has nothing to upload. `no_build_id`, `409 build_id_conflict`, `401` and transport errors fail the build, as for
+  `mapping.txt`.
+- **A missing zip is a failure only when the APK ships `.so` files** (a forgotten `debugSymbolLevel`); an app with no native
+  code passes with "nothing to upload".
+- **FULL, not SYMBOL_TABLE:** the backend reads DWARF for file, line and inline frames and uses the symbol table only as a
+  fallback. The APK keeps its stripped copies; checked that their build ids equal the uploaded ones.
+- Evidence: `archive/features/A23.md`.

@@ -223,12 +223,23 @@ repo's. `gradle/scripts/symbol-upload.gradle.kts` is applied to the verification
 reference implementation; an adopting team applies the same script to their own app module. Say
 this explicitly in the integration document — a team that skips it gets crash reports it cannot read.
 
-### Native symbols are not covered
+### Native symbols (A23)
 
-`01` §8 lists `mapping.txt` for Android and nothing else. Since A9b, native crash reports carry
-build IDs and *could* be symbolicated — but that needs the unstripped `.so` files uploaded and
-matched by build ID, which the endpoint contract does not describe. Flagged for the backend team;
-until it exists, native frames resolve to a library and an offset but not a function name.
+`:app:uploadSymbols` also runs `:app:uploadNativeSymbols`, which uploads every unstripped `.so` from
+`app/build/outputs/native-debug-symbols/release/native-debug-symbols.zip` — the file AGP writes when the
+release build type sets `ndk { debugSymbolLevel = "FULL" }`. One request per file:
+`POST <base>/v1/apps/<app_id>/symbols?platform=android-native`, raw body, the same upload token. No
+version or build: the server reads the GNU build id from the file, which is the id a native crash carries
+in `binary_images[].uuid` and the same in the stripped copy the APK ships (apm-backend feat-031).
+
+A `.so` the server refuses as `no_symbols` (a vendor library shipped stripped) is skipped with a warning;
+its frames stay library + offset. Every other failure — `401`, `409 build_id_conflict`, `400 no_build_id`,
+a transport error — fails the build, and so does a release APK that ships `.so` files without a
+`native-debug-symbols.zip`. An app with no native code has nothing to upload and passes.
+
+Checked end to end on 2026-12-09 against a real `cmd/symbolupload`: the verification app's four ABIs were
+stored (`uploaded`, then `already_present`), with the same build ids as the stripped APK copies; a stripped
+`.so` was skipped; `409`, `401`, an unreachable server and a missing zip each failed the build.
 
 ## Known release blockers
 

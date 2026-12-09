@@ -89,6 +89,11 @@ android {
             // real adopter's release build does — which is the only way the AAR's consumer rules
             // are ever actually tested.
             isMinifyEnabled = true
+            // A23: makes AGP write `outputs/native-debug-symbols/release/native-debug-symbols.zip`,
+            // the unstripped `.so` files `:app:uploadNativeSymbols` sends (apm-backend feat-031). FULL,
+            // not SYMBOL_TABLE: the backend reads DWARF for file, line and inline frames and falls back
+            // to the symbol table only where DWARF has nothing. The APK still ships stripped copies.
+            ndk { debugSymbolLevel = "FULL" }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

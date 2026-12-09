@@ -44,7 +44,12 @@ fun symbolUploadUrl(base: String, appId: String, version: String, build: String)
  * streaming, so the request carries `Content-Length` instead of chunked encoding (some gateways
  * refuse chunked uploads, the same defect A26 fixed in the SDK's own uploader).
  */
-fun uploadRaw(endpoint: String, token: String, file: File): Pair<Int, String> {
+fun uploadRaw(
+    endpoint: String,
+    token: String,
+    file: File,
+    contentType: String = "text/plain; charset=utf-8"
+): Pair<Int, String> {
     val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
         requestMethod = "POST"
         doOutput = true
@@ -52,7 +57,7 @@ fun uploadRaw(endpoint: String, token: String, file: File): Pair<Int, String> {
         readTimeout = 120_000
         setFixedLengthStreamingMode(file.length())
         setRequestProperty("X-APM-Upload-Token", token)
-        setRequestProperty("Content-Type", "text/plain; charset=utf-8")
+        setRequestProperty("Content-Type", contentType)
         // The server checks the token before it reads the body. With 100-continue it answers a
         // refused token straight away instead of letting a multi-megabyte body be sent first.
         setRequestProperty("Expect", "100-continue")
@@ -80,10 +85,142 @@ fun uploadRaw(endpoint: String, token: String, file: File): Pair<Int, String> {
     return code to body
 }
 
+/** The upload URL for one unstripped `.so`. No version, build or ABI: the file names itself by its build id. */
+fun nativeSymbolUploadUrl(base: String, appId: String): String =
+    "${base.trimEnd('/')}/v1/apps/${urlEncode(appId)}/symbols?platform=android-native"
+
+/** The `error` field of the backend's JSON error body (`{"error":"no_symbols","message":…}`), or null. */
+fun errorReason(body: String): String? =
+    Regex("\"error\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)
+
+/**
+ * A23 · `01` §8, §4.3.1 — uploads the release build's unstripped native libraries, so a native crash
+ * reads back with function, file and line instead of a library and an offset.
+ *
+ * **The request is apm-backend feat-031's** (CONSTITUTION 2026-12-07): one unstripped ELF `.so` per
+ * request to `POST <base>/v1/apps/<app_id>/symbols?platform=android-native`, raw body, the same
+ * `X-APM-Upload-Token` as `mapping.txt`. The server reads the GNU build id from the file itself — the
+ * same id a native crash carries in `binary_images[].uuid` — so there is no version, build or ABI here:
+ * one `.so` can ship in several releases and each ABI has its own build id.
+ *
+ * The files are the ones AGP writes to `native-debug-symbols.zip` when the release build type sets
+ * `ndk { debugSymbolLevel = "FULL" }` (`<abi>/<name>.so.dbg`). The APK keeps its stripped copies; the
+ * build id is the same in both, which is what lets the server match them.
+ *
+ * Outcomes, per file:
+ *  - `200` (`uploaded` or `already_present`) → fine; a rerun of the same release is idempotent.
+ *  - `400 no_symbols` → a vendor prebuilt that ships stripped. Skipped with a warning, as the contract
+ *    says: its frames stay library + offset, and there is nothing this build can do about it.
+ *  - anything else (`401`, `409 build_id_conflict`, `400 no_build_id`, a transport error) → **fails the
+ *    build**, the same release gate as `uploadSymbols`.
+ *
+ * An app with no native code has nothing to upload and the task says so. An app that ships `.so`
+ * files but has no `native-debug-symbols.zip` fails: that is a missing `debugSymbolLevel`, and every
+ * native crash of that release would be unreadable.
+ */
+val uploadNativeSymbols = tasks.register("uploadNativeSymbols") {
+    group = "publishing"
+    description = "Uploads the release build's unstripped .so files to the APM symbol upload service. Fails the build if it cannot (01 §8)."
+    dependsOn("assembleRelease")
+
+    val symbolsZip = layout.buildDirectory.file("outputs/native-debug-symbols/release/native-debug-symbols.zip")
+    val apkDir = layout.buildDirectory.dir("outputs/apk/release")
+    val appId = project.findProperty("apmSymbolsAppId") as String?
+    val scratch = temporaryDir
+
+    doLast {
+        val shippedLibs = apkDir.get().asFile.listFiles { f -> f.extension == "apk" }.orEmpty()
+            .flatMap { apk ->
+                java.util.zip.ZipFile(apk).use { zip ->
+                    zip.entries().asSequence().map { it.name }
+                        .filter { it.startsWith("lib/") && it.endsWith(".so") }.toList()
+                }
+            }
+        val zipFile = symbolsZip.get().asFile
+        if (!zipFile.isFile) {
+            if (shippedLibs.isEmpty()) {
+                println("NATIVE SYMBOLS: the release APK has no native libraries; nothing to upload.")
+                return@doLast
+            }
+            throw GradleException(
+                "NATIVE SYMBOLS: the release APK ships ${shippedLibs.size} .so file(s) but there is no " +
+                    "${zipFile.path}. Set `ndk { debugSymbolLevel = \"FULL\" }` on the release build type, " +
+                    "otherwise every native crash of this release reads as a library and an offset."
+            )
+        }
+
+        val base = resolveSetting(project, "apmSymbolUploadUrl", "APM_SYMBOL_UPLOAD_URL")
+            ?: throw GradleException(
+                "NATIVE SYMBOLS: no upload URL. Set -PapmSymbolUploadUrl=… or APM_SYMBOL_UPLOAD_URL (the base " +
+                    "URL of the symbol upload service)."
+            )
+        val token = resolveSetting(project, "apmSymbolUploadToken", "APM_SYMBOL_UPLOAD_TOKEN")
+            ?: throw GradleException(
+                "NATIVE SYMBOLS: no upload token. Set -PapmSymbolUploadToken=… or APM_SYMBOL_UPLOAD_TOKEN " +
+                    "(issued with apm-backend's `keyctl upload-token issue`)."
+            )
+        if (appId.isNullOrBlank()) {
+            throw GradleException("NATIVE SYMBOLS: apmSymbolsAppId not set on the module (the backend app id).")
+        }
+
+        // Extracted to files so each request can carry Content-Length (fixed-length streaming).
+        val extracted = scratch.resolve("so").apply { deleteRecursively(); mkdirs() }
+        val libs = java.util.zip.ZipFile(zipFile).use { zip ->
+            zip.entries().asSequence()
+                .filter { !it.isDirectory && Regex("\\.so(\\.dbg|\\.sym)?$").containsMatchIn(it.name) }
+                .map { entry ->
+                    // Flattened name: the entry path is "<abi>/<lib>", never trusted as a path.
+                    val target = extracted.resolve(entry.name.replace('/', '_').replace("..", "_"))
+                    zip.getInputStream(entry).use { input -> target.outputStream().use { input.copyTo(it) } }
+                    entry.name to target
+                }.toList()
+        }
+        if (libs.isEmpty()) {
+            throw GradleException("NATIVE SYMBOLS: ${zipFile.path} contains no .so files.")
+        }
+
+        val endpoint = nativeSymbolUploadUrl(base, appId)
+        var stored = 0
+        val skipped = mutableListOf<String>()
+        for ((name, file) in libs) {
+            val (code, body) = try {
+                uploadRaw(endpoint, token, file, "application/octet-stream")
+            } catch (e: Exception) {
+                throw GradleException("NATIVE SYMBOLS FAILED: could not reach $base for $name — ${e.message}", e)
+            }
+            when {
+                code in 200..299 -> {
+                    stored++
+                    println("NATIVE SYMBOLS OK $code $name ${body.take(300)}")
+                }
+                code == 400 && errorReason(body) == "no_symbols" -> {
+                    skipped += name
+                    logger.warn(
+                        "NATIVE SYMBOLS: skipped $name — the server found no symbols in it (a stripped vendor " +
+                            "library?). Its crash frames will stay library + offset."
+                    )
+                }
+                else -> throw GradleException(
+                    "NATIVE SYMBOLS FAILED: $base returned $code for $name. ${body.take(400)}\n" +
+                        "`01` §8: a release must not proceed without symbols."
+                )
+            }
+        }
+        // The skipped names are repeated here because a warning is hidden under `-q`; the summary is not.
+        println(
+            "NATIVE SYMBOLS: ${libs.size} file(s), $stored stored or already present, ${skipped.size} skipped" +
+                (if (skipped.isEmpty()) "." else " (no symbols: ${skipped.joinToString()}).")
+        )
+    }
+}
+
 tasks.register("uploadSymbols") {
     group = "publishing"
-    description = "Uploads the release mapping.txt to the APM symbol upload service. Fails the build if it cannot (01 §8)."
+    description = "Uploads the release mapping.txt and unstripped .so files to the APM symbol upload service. Fails the build if it cannot (01 §8)."
     dependsOn("assembleRelease")
+    // A23: one gate for both kinds of symbol, so a CI that already runs uploadSymbols cannot ship a
+    // release whose native crashes nobody can read.
+    dependsOn(uploadNativeSymbols)
 
     val mappingFile = layout.buildDirectory.file("outputs/mapping/release/mapping.txt")
     // Supplied by the applying module: an applied script cannot resolve AGP's types, and reaching
