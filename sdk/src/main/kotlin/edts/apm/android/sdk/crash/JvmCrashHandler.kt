@@ -61,7 +61,12 @@ internal class JvmCrashHandler(
     }
 
     private fun writeCrashEvent(thread: Thread, throwable: Throwable) {
-        val threads = JvmStackTraceMapper.map(Thread.getAllStackTraces(), thread, appPackagePrefix)
+        // The crashed thread's frames must come from the throwable, i.e. where it was thrown. Its live
+        // stack at this point is this handler's own (VMStack / getAllStackTraces / JvmCrashHandler /
+        // dispatchUncaughtException), which hides the throw site and makes every crash group alike.
+        // `+` replaces the live entry for that thread and also guarantees the thread is present.
+        val stacks = Thread.getAllStackTraces() + (thread to throwable.stackTrace)
+        val threads = JvmStackTraceMapper.map(stacks, thread, appPackagePrefix)
         val ctx = contextProvider()
         // A failing snapshot must cost us the breadcrumbs, never the crash report itself.
         val crumbs = try { breadcrumbsProvider?.invoke() } catch (e: Throwable) { null }

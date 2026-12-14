@@ -87,6 +87,62 @@ class JvmCrashHandlerTest {
         assertTrue(threadsJson.contains("\"crashed\":true"))
     }
 
+    private fun crashedThreadFrames(event: Event) =
+        kotlinx.serialization.json.Json.parseToJsonElement(event.attrs.getValue("threads").toString())
+            .let { it as kotlinx.serialization.json.JsonArray }
+            .map { it as kotlinx.serialization.json.JsonObject }
+            .single { it.getValue("crashed").jsonPrimitive.content == "true" }
+            .getValue("frames").let { it as kotlinx.serialization.json.JsonArray }
+            .map { it as kotlinx.serialization.json.JsonObject }
+
+    @Test fun `crashed thread frames are the throw site, not the handler's own stack`() {
+        val queue = RecordingQueue()
+        val h = handler(queue, RecordingDefaultHandler())
+        val thrown = IllegalStateException("boom").apply {
+            stackTrace = arrayOf(
+                StackTraceElement("com.example.CartFragment", "onResume", "CartFragment.kt", 42),
+                StackTraceElement("androidx.fragment.app.Fragment", "performResume", "Fragment.java", 3100)
+            )
+        }
+
+        h.uncaughtException(Thread.currentThread(), thrown)
+
+        val frames = crashedThreadFrames(queue.events.single())
+        assertEquals(2, frames.size)
+        assertEquals("com.example.CartFragment", frames[0].getValue("object_name").jsonPrimitive.content)
+        assertEquals("onResume", frames[0].getValue("symbol_name").jsonPrimitive.content)
+        assertEquals("42", frames[0].getValue("line").jsonPrimitive.content)
+        assertEquals("true", frames[0].getValue("is_app").jsonPrimitive.content)
+        assertEquals("false", frames[1].getValue("is_app").jsonPrimitive.content)
+    }
+
+    @Test fun `a real throw keeps its own method and no handler frames`() {
+        val queue = RecordingQueue()
+        val h = handler(queue, RecordingDefaultHandler())
+        val thrown = try { throwFromHere() } catch (e: IllegalStateException) { e }
+
+        h.uncaughtException(Thread.currentThread(), thrown)
+
+        val frames = crashedThreadFrames(queue.events.single())
+        assertEquals("throwFromHere", frames[0].getValue("symbol_name").jsonPrimitive.content)
+        val names = frames.map { it.getValue("object_name").jsonPrimitive.content + "." + it.getValue("symbol_name").jsonPrimitive.content }
+        assertTrue(names.none { it.startsWith("${JvmCrashHandler::class.java.name}.") || it.contains("getAllStackTraces") })
+    }
+
+    @Test fun `the crashed thread is reported even when it is not a live thread`() {
+        val queue = RecordingQueue()
+        val h = handler(queue, RecordingDefaultHandler())
+        val notStarted = Thread("never-started")  // absent from Thread.getAllStackTraces()
+
+        h.uncaughtException(notStarted, RuntimeException("x"))
+
+        val threadsJson = queue.events.single().attrs.getValue("threads").toString()
+        assertTrue(threadsJson.contains("\"name\":\"never-started\""))
+        assertTrue(threadsJson.contains("\"crashed\":true"))
+    }
+
+    private fun throwFromHere(): Nothing = throw IllegalStateException("thrown here")
+
     @Test fun `binary_images is empty for a Java crash`() {
         val queue = RecordingQueue()
         val h = handler(queue, RecordingDefaultHandler())
