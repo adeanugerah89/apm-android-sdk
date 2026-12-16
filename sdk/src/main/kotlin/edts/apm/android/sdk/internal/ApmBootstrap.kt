@@ -23,6 +23,7 @@ import edts.apm.android.sdk.core.SdkHealth
 import edts.apm.android.sdk.core.SdkIdentity
 import edts.apm.android.sdk.core.SessionManager
 import edts.apm.android.sdk.core.UserIdProvider
+import edts.apm.android.sdk.crash.AppPackages
 import edts.apm.android.sdk.crash.JvmCrashHandler
 import edts.apm.android.sdk.crash.NativeCrashReporter
 import edts.apm.android.sdk.crash.TerminationDetector
@@ -271,12 +272,15 @@ internal object ApmBootstrap {
         )
 
         // ─── stability (A9 + A10) ───────────────────────────────────────────
+        // A56: the app's own packages, for `is_app` and `app_packages`. The Application class the manifest names
+        // (never renamed by R8), the applicationId, and what the host adds — see AppPackages.
+        val appPackages = AppPackages.resolve(app.applicationInfo?.className, app.packageName, config.extraAppPackages)
         val launchElapsed = SystemClock.elapsedRealtime()
         JvmCrashHandler(
             queue = stampedSyncQueue,   // synchronous by necessity — the process is already dying
             seqProvider = sequencer::next,
             contextProvider = volatileContext::current,
-            appPackagePrefix = app.packageName,
+            appPackages = appPackages,
             launchElapsedRealtimeMs = launchElapsed,
             breadcrumbsProvider = breadcrumbs::snapshot
         ).install()
@@ -299,7 +303,7 @@ internal object ApmBootstrap {
             queue = queue,
             seqProvider = sequencer::next,
             contextProvider = volatileContext::current,
-            appPackagePrefix = app.packageName,
+            appPackages = appPackages,
             launchElapsedRealtimeMs = launchElapsed,
             probe = HandlerMainThreadProbe(),
             // The watchdog already runs on its own thread, but it writes while the main thread is

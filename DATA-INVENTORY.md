@@ -103,7 +103,9 @@ Source location comes from a stack walk. On Android this yields a bare file name
 ### `crash`
 
 `crash_type` (`exception`, `signal`, `anr`), `name`, `reason`, `is_fatal`, `threads`,
-`binary_images`, `app_state`, `time_since_launch_ms`, and for native crashes `abi`.
+`binary_images`, `app_state`, `time_since_launch_ms`, for native crashes `abi`, and for JVM crashes
+and ANRs `app_packages` (the app's own package names: the `Application` subclass's package, the
+`applicationId`, and `ApmConfig.extraAppPackages`; A56).
 
 `threads` contains stack frames: class/method or native symbol names, file names, line numbers,
 memory addresses and build IDs. **A stack trace can incidentally contain personal data** if a

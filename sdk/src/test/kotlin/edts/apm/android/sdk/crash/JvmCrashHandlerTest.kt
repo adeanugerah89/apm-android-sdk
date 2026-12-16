@@ -9,6 +9,7 @@ import edts.apm.android.sdk.queue.EventQueue
 import edts.apm.android.sdk.queue.QueueStats
 import edts.apm.android.sdk.queue.QueuedEvent
 import edts.apm.android.sdk.scrub.ScrubbingEventQueue
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Test
 import org.junit.Assert.*
@@ -38,7 +39,7 @@ class JvmCrashHandlerTest {
         queue = queue,
         seqProvider = { 1L },
         contextProvider = { EventContext(appState = "foreground") },
-        appPackagePrefix = "com.example",
+        appPackages = listOf("com.example"),
         launchElapsedRealtimeMs = 1_000L,
         elapsedRealtime = { elapsedNow },
         defaultHandler = defaultHandler,
@@ -57,6 +58,14 @@ class JvmCrashHandlerTest {
         assertEquals("java.lang.IllegalStateException", event.attrs.getValue("name").jsonPrimitive.content)
         assertEquals("boom", event.attrs.getValue("reason").jsonPrimitive.content)
         assertEquals("true", event.attrs.getValue("is_fatal").jsonPrimitive.content)
+    }
+
+    @Test fun `the event says which packages are the app's (A56)`() {
+        val queue = RecordingQueue()
+        handler(queue, RecordingDefaultHandler()).uncaughtException(Thread.currentThread(), IllegalStateException("boom"))
+
+        val pkgs = queue.events.single().attrs.getValue("app_packages").jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(listOf("com.example"), pkgs)
     }
 
     @Test fun `time_since_launch_ms is computed from the injected clock`() {

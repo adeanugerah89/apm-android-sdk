@@ -17,7 +17,7 @@ class JvmStackTraceMapperTest {
             crashed to arrayOf(frame("com.example.Crashed", "boom", "Crashed.kt", 5))
         )
 
-        val result = JvmStackTraceMapper.map(stacks, crashed, appPackagePrefix = "com.example")
+        val result = JvmStackTraceMapper.map(stacks, crashed, appPackages = listOf("com.example"))
 
         assertEquals(0, result[0].index)
         assertTrue(result[0].crashed)
@@ -34,10 +34,27 @@ class JvmStackTraceMapperTest {
             )
         )
 
-        val result = JvmStackTraceMapper.map(stacks, thread, appPackagePrefix = "com.merchant.app")
+        val result = JvmStackTraceMapper.map(stacks, thread, appPackages = listOf("com.merchant.app"))
 
         assertTrue(result[0].frames[0].isApp)
         assertFalse(result[0].frames[1].isApp)
+    }
+
+    @Test fun `is_app follows the app's packages, not the applicationId (A56, klikidm)`() {
+        val thread = Thread.currentThread()
+        val stacks = mapOf(
+            thread to arrayOf(
+                frame("edts.klikidm.android.feature_splash.ui.SplashActivity", "checkProfile", "SplashActivity.kt", 10),
+                frame("edts.poinkusdk.android.PoinkuSdk\$init\$3", "invokeSuspend", "PoinkuSdk.kt", 20),
+                frame("edts.klikidm.androidx.Foo", "bar", "Foo.kt", 30),
+                frame("edts.apm.android.sdk.crash.JvmCrashHandler", "uncaughtException", "JvmCrashHandler.kt", 55)
+            )
+        )
+        val pkgs = AppPackages.resolve("edts.klikidm.android.App", "edts.klikidm.dev.android", listOf("edts.poinkusdk"))
+
+        val result = JvmStackTraceMapper.map(stacks, thread, appPackages = pkgs)
+
+        assertEquals(listOf(true, true, false, false), result[0].frames.map { it.isApp })
     }
 
     @Test fun `symbol_name, file and line are filled directly, addresses stay null`() {
@@ -46,7 +63,7 @@ class JvmStackTraceMapperTest {
             thread to arrayOf(frame("com.example.Foo", "bar", "Foo.kt", 99))
         )
 
-        val result = JvmStackTraceMapper.map(stacks, thread, appPackagePrefix = "com.example")
+        val result = JvmStackTraceMapper.map(stacks, thread, appPackages = listOf("com.example"))
         val f = result[0].frames[0]
 
         assertEquals("bar", f.symbolName)
@@ -66,7 +83,7 @@ class JvmStackTraceMapperTest {
             )
         )
 
-        val result = JvmStackTraceMapper.map(stacks, thread, appPackagePrefix = "com.example")
+        val result = JvmStackTraceMapper.map(stacks, thread, appPackages = listOf("com.example"))
 
         assertEquals(0, result[0].frames[0].index)
         assertEquals("inner", result[0].frames[0].symbolName)
@@ -84,7 +101,7 @@ class JvmStackTraceMapperTest {
             threadA to emptyArray()
         )
 
-        val result = JvmStackTraceMapper.map(stacks, crashed, appPackagePrefix = "com.example")
+        val result = JvmStackTraceMapper.map(stacks, crashed, appPackages = listOf("com.example"))
 
         assertEquals(listOf("main", "aaa-worker", "zzz-worker"), result.map { it.name })
     }

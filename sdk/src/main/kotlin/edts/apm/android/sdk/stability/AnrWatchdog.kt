@@ -9,6 +9,7 @@ import edts.apm.android.sdk.internal.Clock
 import edts.apm.android.sdk.queue.EventQueue
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
@@ -50,7 +51,8 @@ internal class AnrWatchdog(
     private val queue: EventQueue,
     private val seqProvider: () -> Long,
     private val contextProvider: () -> EventContext,
-    private val appPackagePrefix: String,
+    /** A56: [edts.apm.android.sdk.crash.AppPackages.resolve]; decides `is_app` and is sent as `app_packages`. */
+    private val appPackages: List<String>,
     private val launchElapsedRealtimeMs: Long,
     private val probe: MainThreadProbe,
     private val thresholdMs: Long = DEFAULT_THRESHOLD_MS,
@@ -127,7 +129,7 @@ internal class AnrWatchdog(
 
     private fun writeAnrEvent(blockedForMs: Long) {
         val mainThread = probe.mainThread
-        val threads = JvmStackTraceMapper.map(probe.allStackTraces(), mainThread, appPackagePrefix)
+        val threads = JvmStackTraceMapper.map(probe.allStackTraces(), mainThread, appPackages)
         val ctx = contextProvider()
 
         val attrs = buildJsonObject {
@@ -137,6 +139,7 @@ internal class AnrWatchdog(
             put("is_fatal", false)
             put("threads", json.encodeToJsonElement(threads))
             put("binary_images", JsonArray(emptyList()))   // JVM frames need no symbolication
+            put("app_packages", JsonArray(appPackages.map(::JsonPrimitive)))   // A56, `01` §4.3.1
             ctx.appState?.let { put("app_state", it) }
             put("time_since_launch_ms", elapsedRealtime() - launchElapsedRealtimeMs)
         }

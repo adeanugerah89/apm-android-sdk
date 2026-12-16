@@ -34,4 +34,11 @@ public data class ApmConfig(
     // Cert pinning (A15, P2) — null = disabled, the default. The TLS floor (A11) applies either
     // way, and the remote kill switch can disable pinning without disabling transport security.
     val pinning: CertificatePinningConfig? = null,
+    /**
+     * Java/Kotlin packages that are your app's own code besides the defaults (the package of your
+     * `Application` subclass and the applicationId), e.g. an in-house library or a second root
+     * package. A stack frame under one of them is highlighted as the app's and used to group crashes.
+     * (A56, `01` §4.3.1)
+     */
+    val extraAppPackages: List<String> = emptyList(),
 )

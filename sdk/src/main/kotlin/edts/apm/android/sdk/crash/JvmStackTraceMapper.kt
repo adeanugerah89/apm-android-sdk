@@ -15,7 +15,7 @@ internal object JvmStackTraceMapper {
     fun map(
         allStacks: Map<Thread, Array<StackTraceElement>>,
         crashedThread: Thread,
-        appPackagePrefix: String
+        appPackages: List<String>
     ): List<CrashThread> {
         val ordered = allStacks.keys.sortedBy { it.name }
             .let { others -> listOf(crashedThread) + others.filter { it !== crashedThread } }
@@ -26,19 +26,19 @@ internal object JvmStackTraceMapper {
                 index = index,
                 crashed = thread === crashedThread,
                 name = thread.name,
-                frames = mapFrames(frames, appPackagePrefix)
+                frames = mapFrames(frames, appPackages)
             )
         }
     }
 
-    private fun mapFrames(frames: Array<StackTraceElement>, appPackagePrefix: String): List<CrashFrame> =
+    private fun mapFrames(frames: Array<StackTraceElement>, appPackages: List<String>): List<CrashFrame> =
         frames.mapIndexed { index, element ->
             CrashFrame(
                 index = index,
                 objectName = element.className,
                 objectAddr = null,        // no native memory address for a JVM frame
                 instructionAddr = null,
-                isApp = element.className.startsWith(appPackagePrefix),
+                isApp = AppPackages.isApp(element.className, appPackages),   // A56: by package, with a boundary
                 symbolName = element.methodName,   // filled now — Java needs no remote symbolication
                 file = element.fileName,
                 line = element.lineNumber.takeIf { it >= 0 }

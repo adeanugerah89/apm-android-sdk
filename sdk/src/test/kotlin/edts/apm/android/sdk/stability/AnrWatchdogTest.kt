@@ -76,7 +76,7 @@ class AnrWatchdogTest {
         queue = queue,
         seqProvider = { 7L },
         contextProvider = { EventContext(appState = "foreground") },
-        appPackagePrefix = "com.example",
+        appPackages = listOf("com.example"),
         launchElapsedRealtimeMs = 1_000L,
         probe = probe,
         thresholdMs = thresholdMs,
@@ -186,6 +186,7 @@ class AnrWatchdogTest {
         assertEquals("true", frames[0].jsonObject.getValue("is_app").jsonPrimitive.content)
         assertEquals("false", frames[1].jsonObject.getValue("is_app").jsonPrimitive.content)
         assertTrue(queue.events.single().attrs.getValue("binary_images").jsonArray.isEmpty())
+        assertEquals(listOf("com.example"), queue.events.single().attrs.getValue("app_packages").jsonArray.map { it.jsonPrimitive.content })
     }
 
     @Test fun `one continuous block reports once, not once per poll`() {

@@ -1578,3 +1578,23 @@ half done; the code, tests and decisions stand as recorded on 2026-10-02/06.
 - **FULL, not SYMBOL_TABLE:** the backend reads DWARF for file, line and inline frames and uses the symbol table only as a
   fallback. The APK keeps its stripped copies; checked that their build ids equal the uploaded ones.
 - Evidence: `archive/features/A23.md`.
+
+### 2026-12-16 · A56: a JVM frame is the app's by package, and the event says which packages
+- **Decision (owner adeanugerah89, 2026-12-16, taken in apm-backend feat-043):** the SDK sends `app_packages` (JSON array of
+  strings) on every JVM `crash` event (`exception`) and every ANR (`anr`), and computes `is_app` with the same list:
+  `AppPackages.isApp` = the class is a package of the list or under it, **with a package boundary**
+  (`edts.klikidm.androidx.Foo` is not in `edts.klikidm.android`). apm-backend's `symbolication.IsAppClass` is the same rule,
+  applied to a release frame's retraced class (feat-043) and used for JVM grouping (feat-048). Contract: `01` §4.3.1.
+- **Why the applicationId was wrong:** on the dev backend the klikidm app (`edts.klikidm.dev.android`, code in
+  `edts.klikidm.android.*`) had 0 of 14 100 frames marked the app's; and R8 renames most app classes, which only the backend
+  can undo.
+- **The list (`AppPackages.resolve`):** the package of the `Application` subclass from `applicationInfo.className` (the
+  manifest's name: R8 never renames a manifest class), skipped for a framework one (`android.`, `androidx.`, `com.android.`,
+  `com.google.android.`, e.g. `MultiDexApplication`) or the default package; then the applicationId; then
+  `ApmConfig.extraAppPackages` (new, defaulted, last parameter: source-compatible, but a public API addition — a minor version
+  at the next release). Trimmed, trailing `.` dropped, blanks and repeats dropped, order kept.
+- **Limit:** an `Application` in a sub-package (`com.shop.android.app.ShopApp`) gives only that sub-package; the host lists the
+  root in `extraAppPackages` (INTEGRATION.md says so). The list passes the scrubber like every attr: a package name with three
+  dot-separated runs of ≥10 characters would be cut by `JWT_LIKE` — the same defect as A57.
+- Evidence: `archive/features/A56.md`.
+

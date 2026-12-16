@@ -70,6 +70,21 @@ class MyApplication : Application() {
 Register it in the manifest (`android:name=".MyApplication"`) if you do not already have an
 `Application` subclass.
 
+**Which code is "your app's".** A crash's stack frames are marked as your app's code (highlighted in
+the dashboard, and used to group crashes) when their class is in one of your app's packages: the
+package of your `Application` subclass and your `applicationId`. If your code also lives elsewhere —
+a second root package, an in-house library — list it:
+
+```kotlin
+ApmConfig(
+    // ...
+    extraAppPackages = listOf("com.yourcompany.payments")
+)
+```
+
+Your `applicationId` alone is often not enough: a flavour suffix (`com.shop.dev.android`) makes it
+differ from where the code is (`com.shop.android.*`).
+
 `start()` returns immediately and never throws. When called from the main thread it assembles the
 SDK on a background thread, because assembly touches disk and `Application.onCreate()` is the main
 thread. For a few milliseconds afterwards `APM.isStarted` is still `false` and every API is a no-op

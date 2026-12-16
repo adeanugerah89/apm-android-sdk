@@ -9,6 +9,7 @@ import edts.apm.android.sdk.internal.Clock
 import edts.apm.android.sdk.queue.EventQueue
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
@@ -31,7 +32,8 @@ internal class JvmCrashHandler(
     private val queue: EventQueue,
     private val seqProvider: () -> Long,
     private val contextProvider: () -> EventContext,
-    private val appPackagePrefix: String,
+    /** A56: [AppPackages.resolve]; decides `is_app` and is sent as `app_packages`. */
+    private val appPackages: List<String>,
     private val launchElapsedRealtimeMs: Long,
     private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime,
     private val defaultHandler: Thread.UncaughtExceptionHandler? = Thread.getDefaultUncaughtExceptionHandler(),
@@ -66,7 +68,7 @@ internal class JvmCrashHandler(
         // dispatchUncaughtException), which hides the throw site and makes every crash group alike.
         // `+` replaces the live entry for that thread and also guarantees the thread is present.
         val stacks = Thread.getAllStackTraces() + (thread to throwable.stackTrace)
-        val threads = JvmStackTraceMapper.map(stacks, thread, appPackagePrefix)
+        val threads = JvmStackTraceMapper.map(stacks, thread, appPackages)
         val ctx = contextProvider()
         // A failing snapshot must cost us the breadcrumbs, never the crash report itself.
         val crumbs = try { breadcrumbsProvider?.invoke() } catch (e: Throwable) { null }
@@ -78,6 +80,7 @@ internal class JvmCrashHandler(
             put("is_fatal", true)
             put("threads", json.encodeToJsonElement(threads))
             put("binary_images", JsonArray(emptyList()))  // nothing to symbolicate for a JVM crash
+            put("app_packages", JsonArray(appPackages.map(::JsonPrimitive)))  // A56, `01` §4.3.1
             ctx.appState?.let { put("app_state", it) }
             put("time_since_launch_ms", elapsedRealtime() - launchElapsedRealtimeMs)
             crumbs?.let { putBreadcrumbSnapshot(it) }

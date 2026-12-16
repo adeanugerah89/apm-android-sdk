@@ -6,7 +6,7 @@
 
 - **Objective:** sesi pengujian di emulator. **Blokir rilis terakhir (checklist no. 15) TUTUP**, dan
   dua cacat P0 ditemukan + diperbaiki + diverifikasi ulang di device (baris **A24**).
-- **Active feature:** none — **A23 ✅ 2026-12-09** (`:app:uploadNativeSymbols`, checked end to end against apm-backend feat-031; commit `2c71569`, di-push ke `origin/master` 2026-12-09). Sebelumnya: A19/A50 (upload `mapping.txt` ke endpoint backend) — 🟠 2026-11-27: skrip CI diarahkan ke `POST /v1/apps/{id}/symbols?platform=android` + `X-APM-Upload-Token`, diuji ujung ke ujung terhadap `cmd/symbolupload` asli (upload, idempotent, 401, 409, server mati). **Belum di-commit** (aturan never auto-commit). Sisa: secret repo `APM_SYMBOL_UPLOAD_URL`/`APM_SYMBOL_UPLOAD_TOKEN`; retrace di backend (feat-029 separuh kedua); salin ulang `docs/01` dari apm-docs setelah perubahan §8 di sana di-commit.
+- **Active feature:** none — **A56 ✅ 2026-12-16** (`app_packages` + `is_app` by package; committed and pushed to `master`). Next SDK row: **A57** (scrubber cuts class names in frames). Before it: **A23 ✅ 2026-12-09** (`:app:uploadNativeSymbols`, checked end to end against apm-backend feat-031; commit `2c71569`, di-push ke `origin/master` 2026-12-09). Sebelumnya: A19/A50 (upload `mapping.txt` ke endpoint backend) — 🟠 2026-11-27: skrip CI diarahkan ke `POST /v1/apps/{id}/symbols?platform=android` + `X-APM-Upload-Token`, diuji ujung ke ujung terhadap `cmd/symbolupload` asli (upload, idempotent, 401, 409, server mati). **Belum di-commit** (aturan never auto-commit). Sisa: secret repo `APM_SYMBOL_UPLOAD_URL`/`APM_SYMBOL_UPLOAD_TOKEN`; retrace di backend (feat-029 separuh kedua); salin ulang `docs/01` dari apm-docs setelah perubahan §8 di sana di-commit.
 - **Status:** A1–A22 ✅ kecuali **A19 🟠** · **A24 ✅** · **A30 ✅** · **A27 🟠** (JVM selesai + terbukti di device; native tanpa breadcrumbs menunggu keputusan) ·
   **A31 ✅** · **A35 ✅** · **A32 ✅** · **A33 ✅** · **A28 ✅** · **A29 ✅** · **A36 ✅** (2026-12-07) · **A40 ✅** · **A39 ✅** · **A23 ✅** (2026-12-09) · ⬜ **A34, A37, A42** · **A26 ✅** · **A38 ✅** · **A41 ✅** · **A43 ✅** (2026-10-22, `internal` + `explicitApi()`; di `origin/master` lewat `abf4166`) · **A49 ✅** (SEC-03b) · **A55 ✅** (2026-12-11, frame crash JVM dari `throwable.stackTrace`; cek device ulang belum). Checklist device (21 item): **18 ☑**, 1 separuh (no. 1, device fisik), 2 belum (no. 2 rooted, no. 6 OOM kill).
 - **Last verify:** `HARNESS_VERIFY: PASS (all)` 2026-12-09 setelah A23, unit test 0 gagal. Sebelumnya: `HARNESS_VERIFY: PASS (all)` · 616 unit test, 0 gagal (2026-11-27, setelah A44; `ApmBootstrapMarkersTest` + `SyncSchedulerTest` gagal sekali di satu run penuh lalu lulus di 4 run berikutnya — flake belum dijelaskan) · `connectedDebugAndroidTest` 12/12 (AVD API 36) · run perangkat vs apm-ingest 2026-10-06: checklist 4, 8, 9, 12, 17, 18 ☑; 10 ☑ setelah A46 · **A46 ✅ · A48 ✅** (menunggu review); 19, 20, 21 ◨; 6 tak bisa dibuat di AVD. Envelope sungguhan
@@ -140,3 +140,20 @@ Sesi sebelumnya dirotasi ke [2026-09-11-device-testing.md](../archive/sessions/2
 | `state/adeanugerah89.md` | A23 ditandai sudah di-commit dan di-push (`2c71569`, `origin/master`); baris "A23 ⬜" di Next step diperbarui | status usang setelah push 2026-12-09 |
 | `gradle.properties` | `org.gradle.java.home` dihapus (path JBR 21 pindah ke `~/.gradle/gradle.properties` di mesin ini) | CI gagal di setiap push sejak commit pertama: path Mac `/Applications/Android Studio.app/...` tidak ada di runner ubuntu; `verify.sh build` lokal PASS 2026-12-10 lewat JBR 21 user-level |
 | `JvmCrashHandler.kt`, `JvmCrashHandlerTest.kt` (+3), `FEATURES.md` (A55) | frame thread yang crash diambil dari `throwable.stackTrace`, bukan stack hidup handler | A55: backoffice menampilkan frame handler SDK alih-alih titik lempar (ditemukan di klikidm 2026-12-11) |
+
+## 2026-12-16 A56 `app_packages`
+
+| File | What | Why |
+|---|---|---|
+| `FEATURES.md` | A56 🔵 | started |
+| `sdk/.../crash/AppPackages.kt` (new) | `resolve`, `isApp` | one list, one rule (= apm-backend `IsAppClass`) |
+| `sdk/.../crash/JvmStackTraceMapper.kt`, `JvmCrashHandler.kt`, `stability/AnrWatchdog.kt`, `internal/ApmBootstrap.kt` | list instead of prefix; `app_packages` on both events | A56 |
+| `sdk/.../ApmConfig.kt` | `extraAppPackages` (last, defaulted) | owner's decision: config adds packages |
+| `sdk/src/test/...` (`AppPackagesTest` new; mapper, handler, watchdog tests) | 5 new tests + assertions | proof; 8 mutations red |
+| `INTEGRATION.md`, `DATA-INVENTORY.md`, `CONSTITUTION.md` | how to add packages; new attr; decision | docs |
+| `FEATURES.md`, `archive/features/A56.md` | A56 ✅; A57 also covers `app_packages` | close |
+
+Last verify (2026-12-16, A56): `./verify.sh all` → `HARNESS_VERIFY: PASS (all)`, 643 unit tests, 0 failures. Emulator: ANR and
+JVM crash queued; `app_packages` not seen on the wire (log line cut at ~800 chars; uploads never reached the local server:
+every `SyncWorker` cancelled within ~0.5 s, 275 events queued; not diagnosed, see `archive/features/A56.md`).
+`tools/device-testing/server.{crt,key}` regenerated (expired 2026-12-09; git-ignored).
