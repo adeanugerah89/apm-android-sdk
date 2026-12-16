@@ -161,4 +161,102 @@ class ScrubberTest {
         val scrubbed = Scrubber.scrubEvent(event)
         assertEquals("api.example.com", scrubbed.attrs.getValue("host").jsonPrimitive.content)
     }
+
+    // ─── A57 — code names in a crash are not PII ───────────────────────────
+
+    private val jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+
+    private val nativeFile = "/data/app/~~kM3vQ9xA2bT8yR5wL1nE0g==/com.bankexample.mobilebanking_superapp.production_release-Zp4XcV7bN2mQ8sW1eR6tYu==/lib/arm64/libnative_crypto.so"
+
+    private val nativeSymbol = "_ZN6crypto10RingBufferILm1099511627776EE4pushEv"
+
+    /** Shaped like JvmCrashHandler's attrs, with the class names seen cut on the dev backend (feat-048). */
+    private fun crashEvent(type: EventType = EventType.CRASH) = Event(
+        eventId = "evt-crash", type = type, tsClient = "2026-12-16T00:00:00.000Z", seq = 1L,
+        attrs = kotlinx.serialization.json.Json.parseToJsonElement("""
+            {"crash_type":"exception",
+             "name":"edts.klikidm.android.feature_splash.databinding.ProfileLoadingException",
+             "reason":"token $jwt for 08123456789 at edts.klikidm.android.feature_splash.databinding.ActivitySplashBinding",
+             "is_fatal":true,
+             "app_packages":["edts.klikidm.android","edts.klikidm.dev.android","edts.poinkusdk_internal.analytics_module.reporting_core"],
+             "threads":[{"index":0,"crashed":true,"name":"OkHttp https://api.example.com/users/a@b.com",
+               "frames":[
+                 {"index":0,"object_name":"edts.klikidm.android.feature_splash.databinding.ActivitySplashBinding","is_app":true,"symbol_name":"inflate","file":"ActivitySplashBinding.java","line":12},
+                 {"index":1,"object_name":"androidx.work.impl.constraints.controllers.ConstraintController${'$'}track${'$'}1","is_app":false,"symbol_name":"invokeSuspend","file":"ConstraintController.kt","line":3},
+                 {"index":2,"object_name":"com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService","is_app":false,"symbol_name":"onStartJob","file":"JobInfoSchedulerService.java","line":7},
+                 {"index":3,"object_name":"libnative_crypto.so","is_app":true,"symbol_name":"_ZN6crypto10RingBufferILm1099511627776EE4pushEv","file":"/data/app/~~kM3vQ9xA2bT8yR5wL1nE0g==/com.bankexample.mobilebanking_superapp.production_release-Zp4XcV7bN2mQ8sW1eR6tYu==/lib/arm64/libnative_crypto.so","line":0}
+               ]}],
+             "breadcrumbs":"[{\"message\":\"login a@b.com\"}]"}
+        """.trimIndent()) as kotlinx.serialization.json.JsonObject,
+        ctx = EventContext()
+    )
+
+    private fun frames(e: Event) = (e.attrs.getValue("threads") as kotlinx.serialization.json.JsonArray)[0]
+        .let { it as kotlinx.serialization.json.JsonObject }.getValue("frames") as kotlinx.serialization.json.JsonArray
+
+    private fun field(frame: kotlinx.serialization.json.JsonElement, key: String) =
+        (frame as kotlinx.serialization.json.JsonObject).getValue(key).jsonPrimitive.content
+
+    @Test fun `a crash keeps its frames' class, method and file names whole`() {
+        // Each name below is one the patterns would cut — otherwise this test proves nothing.
+        for (n in listOf(
+            "edts.klikidm.android.feature_splash.databinding.ActivitySplashBinding",
+            "androidx.work.impl.constraints.controllers.ConstraintController\$track\$1",
+            "com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService",
+            "edts.klikidm.android.feature_splash.databinding.ProfileLoadingException",
+            "edts.poinkusdk_internal.analytics_module.reporting_core",
+            nativeFile,
+            nativeSymbol
+        )) assertTrue(n, Scrubber.redact(n).contains("[REDACTED]"))
+
+        val scrubbed = Scrubber.scrubEvent(crashEvent())
+
+        val f = frames(scrubbed)
+        assertEquals("edts.klikidm.android.feature_splash.databinding.ActivitySplashBinding", field(f[0], "object_name"))
+        assertEquals("androidx.work.impl.constraints.controllers.ConstraintController\$track\$1", field(f[1], "object_name"))
+        assertEquals("com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService", field(f[2], "object_name"))
+        assertEquals("inflate", field(f[0], "symbol_name"))
+        assertEquals("ActivitySplashBinding.java", field(f[0], "file"))
+        assertEquals(nativeFile, field(f[3], "file"))
+        assertEquals(nativeSymbol, field(f[3], "symbol_name"))   // mangled C++, a template argument of 13 digits   // a tombstone's mapped file, package with three long segments
+        assertEquals("edts.klikidm.android.feature_splash.databinding.ProfileLoadingException", scrubbed.attrs.getValue("name").jsonPrimitive.content)
+        assertEquals(
+            listOf("edts.klikidm.android", "edts.klikidm.dev.android", "edts.poinkusdk_internal.analytics_module.reporting_core"),
+            (scrubbed.attrs.getValue("app_packages") as kotlinx.serialization.json.JsonArray).map { it.jsonPrimitive.content }
+        )
+    }
+
+    @Test fun `a crash still scrubs its reason, thread names and breadcrumbs`() {
+        val scrubbed = Scrubber.scrubEvent(crashEvent())
+
+        val reason = scrubbed.attrs.getValue("reason").jsonPrimitive.content
+        assertFalse(reason, reason.contains("eyJhbGci") || reason.contains("08123456789"))
+        val thread = (scrubbed.attrs.getValue("threads") as kotlinx.serialization.json.JsonArray)[0] as kotlinx.serialization.json.JsonObject
+        assertEquals("OkHttp https://api.example.com/users/[REDACTED]", thread.getValue("name").jsonPrimitive.content)
+        assertFalse(scrubbed.attrs.getValue("breadcrumbs").jsonPrimitive.content.contains("a@b.com"))
+    }
+
+    @Test fun `the exemption is for crash events only - the same names in an error event are scrubbed`() {
+        val scrubbed = Scrubber.scrubEvent(crashEvent(type = EventType.ERROR))
+
+        assertTrue(field(frames(scrubbed)[0], "object_name").contains("[REDACTED]"))
+        assertTrue(scrubbed.attrs.getValue("name").jsonPrimitive.content.contains("[REDACTED]"))
+    }
+
+    @Test fun `a code-name field of an unexpected shape is scrubbed, not passed`() {
+        val event = Event(
+            eventId = "evt-odd", type = EventType.CRASH, tsClient = "2026-12-16T00:00:00.000Z", seq = 1L,
+            attrs = buildJsonObject {
+                put("name", buildJsonObject { put("email", "a@b.com") })
+                put("threads", kotlinx.serialization.json.buildJsonArray {
+                    add(buildJsonObject { put("frames", kotlinx.serialization.json.buildJsonArray {
+                        add(buildJsonObject { put("symbol_name", buildJsonObject { put("phone", "08123456789") }) })
+                    }) })
+                })
+            },
+            ctx = EventContext()
+        )
+        val s = Scrubber.scrubEvent(event).attrs.toString()
+        assertFalse(s, s.contains("a@b.com") || s.contains("08123456789"))
+    }
 }

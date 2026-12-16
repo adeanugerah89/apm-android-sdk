@@ -142,6 +142,14 @@ Replaced with `[REDACTED]` anywhere they appear in any string field:
 - JWT-shaped tokens
 - Digit runs of 10 or more (card numbers, account numbers, national IDs)
 
+One exception (A57): in a `crash` event, the names of code are not run through these patterns —
+each stack frame's class (`object_name`), method (`symbol_name`) and source file name (`file`), the
+exception class or signal name (`name`), and `app_packages`. They come from your compiled code, not
+from users, and the JWT pattern cut ordinary class names such as
+`com.shop.android.feature_checkout.databinding.ActivityCheckoutBinding`, which made the crash
+impossible to deobfuscate or group. The crash `reason`, thread names and breadcrumbs are still
+scrubbed. Only the SDK itself creates `crash` events; the manual API cannot.
+
 URL paths are additionally normalised: UUID-shaped and long-numeric segments become `{id}`, so
 `/users/628123456789/orders` is stored as `/users/{id}/orders`.
 

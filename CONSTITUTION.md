@@ -1598,3 +1598,24 @@ half done; the code, tests and decisions stand as recorded on 2026-10-02/06.
   dot-separated runs of ≥10 characters would be cut by `JWT_LIKE` — the same defect as A57.
 - Evidence: `archive/features/A56.md`.
 
+### 2026-12-16 · A57: code names in a crash are not run through the PII patterns
+- **Decision (owner adeanugerah89, 2026-12-16):** on a `crash` event, `Scrubber.scrubEvent` leaves these unredacted:
+  `threads[].frames[].object_name`, `symbol_name` and `file`, plus top-level `name` and `app_packages`. Everything else in
+  the event is redacted as before: `reason`, `threads[].name`, breadcrumbs, `binary_images`, and every other event type,
+  `error` included. This exception is written into `docs/02` SEC-05 (apm-docs and this repo's copy).
+- **Why:** `JWT_LIKE` (three dot-separated runs of ≥10 `[A-Za-z0-9_-]`) matches ordinary class names. On the dev backend,
+  327 frames in 23 klikidm events read `edts.klikidm.android.[REDACTED]`, `com.google.android.datatransport.runtime.[REDACTED]`
+  and similar. A cut name can be neither retraced nor named, so apm-backend's JVM v2 grouping (feat-048) stops at it and the
+  crash stays on v1. These fields are compiled code, not user data.
+- **Why a field exemption and not a narrower `JWT_LIKE`:** narrowing the pattern (e.g. to `eyJ…` headers) would weaken
+  detection in `reason` and breadcrumbs too, where free text does carry tokens.
+- **Thread names stay redacted:** OkHttp names its dispatcher threads after the request URL, and grouping does not use them.
+- **Measured:** in 14,100 Android frames on the dev backend, only `object_name` was ever cut (327 frames), never
+  `symbol_name` or `file`. Those two are exempt defensively. Tests use shapes that the patterns do cut: a tombstone path
+  for a package with three long segments, and a mangled C++ name with a long numeric template argument.
+- **Safe because:** only `JvmCrashHandler`, `AnrWatchdog` and `NativeCrashReporter` create `crash` events; the manual API
+  cannot. An exempt field of an unexpected shape (an object, a nested array) is still scrubbed.
+- **Parity:** iOS (APMKit) redacts the whole `threads` JSON string. A 🟡 row in APMKit `FEATURES.md` says to first measure
+  whether iOS names are cut at all.
+- Evidence: `archive/features/A57.md`.
+

@@ -1,6 +1,7 @@
 package edts.apm.android.sdk.scrub
 
 import edts.apm.android.sdk.core.Event
+import edts.apm.android.sdk.core.EventType
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -88,15 +89,54 @@ internal object Scrubber {
         }
     }
 
-    /** SEC-01/05/05b: scrub every string reachable from an event's attrs and volatile context. */
+    /**
+     * A57: on a `crash` event these name code, not people, so the PII patterns are not run over them —
+     * `JWT_LIKE` matches an ordinary class name (`edts.klikidm.android.feature_splash.databinding.…`), and a
+     * cut name can be neither retraced nor grouped by the backend (apm-backend feat-048). Only the SDK emits
+     * `crash` events (JvmCrashHandler, AnrWatchdog, NativeCrashReporter); the manual API cannot.
+     * Everything else in the event is still scrubbed: `reason`, breadcrumbs, and `threads[].name`
+     * (OkHttp names its threads after the request URL). CONSTITUTION 2026-12-16 A57; `02` SEC-05.
+     */
+    private val CRASH_CODE_ATTRS = setOf("name", "app_packages")
+    private val FRAME_CODE_FIELDS = setOf("object_name", "symbol_name", "file")
+
+    /** SEC-01/05/05b: scrub every string reachable from an event's attrs and volatile context (A57: code names in a crash excepted). */
     fun scrubEvent(event: Event): Event = event.copy(
-        attrs = scrubJsonObject(event.attrs),
+        attrs = if (event.type == EventType.CRASH) scrubCrashAttrs(event.attrs) else scrubJsonObject(event.attrs),
         ctx = event.ctx.copy(
             connectivity = event.ctx.connectivity?.let(::redact),
             screen = event.ctx.screen?.let(::redact),
             appState = event.ctx.appState?.let(::redact)
         )
     )
+
+    private fun scrubCrashAttrs(attrs: JsonObject): JsonObject = JsonObject(attrs.mapValues { (key, value) ->
+        when (key) {
+            in CRASH_CODE_ATTRS -> keepIfCodeName(value)
+            "threads" -> scrubThreads(value)
+            else -> scrubElement(value)
+        }
+    })
+
+    private fun scrubThreads(threads: JsonElement): JsonElement =
+        if (threads !is JsonArray) scrubElement(threads)
+        else JsonArray(threads.map { thread ->
+            if (thread !is JsonObject) scrubElement(thread)
+            else JsonObject(thread.mapValues { (key, value) ->
+                if (key == "frames" && value is JsonArray) JsonArray(value.map(::scrubFrame)) else scrubElement(value)
+            })
+        })
+
+    private fun scrubFrame(frame: JsonElement): JsonElement =
+        if (frame !is JsonObject) scrubElement(frame)
+        else JsonObject(frame.mapValues { (key, value) -> if (key in FRAME_CODE_FIELDS) keepIfCodeName(value) else scrubElement(value) })
+
+    /** A string, or a flat list of strings, passes as is; any other shape is not what the SDK writes, so it is scrubbed. */
+    private fun keepIfCodeName(value: JsonElement): JsonElement = when {
+        value is JsonPrimitive -> value
+        value is JsonArray && value.all { it is JsonPrimitive } -> value
+        else -> scrubElement(value)
+    }
 
     private fun scrubJsonObject(obj: JsonObject): JsonObject =
         JsonObject(obj.mapValues { (_, value) -> scrubElement(value) })
