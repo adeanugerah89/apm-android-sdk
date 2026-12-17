@@ -36,6 +36,32 @@ by an emulator that has an interface but no working internet; it reports `Constr
 `SyncWorker` never runs. Two earlier attempts to verify the upload path failed for exactly this
 reason and were wrongly read as an SDK problem.
 
+**Check for a global proxy, and for DNS.** The SDK's upload client honours the system proxy, as
+OkHttp does by default and as a host app's users would expect. On an emulator, a proxy turns every
+upload to `https://10.0.2.2:8443` into `CONNECT 10.0.2.2:8443` at the proxy. A proxy on the Mac
+cannot reach that address, because `10.0.2.2` only means "the host" from *inside* the emulator. The
+upload fails before it reaches the ingest server, data stays on disk (fail-closed, as designed), and
+`toybox nc 10.0.2.2 8443` still succeeds because `nc` ignores the proxy. A58 lost a day to this: a
+proxy left over from traffic inspection on another network.
+
+```bash
+adb shell settings get global http_proxy            # must print null or nothing
+adb shell ping -c1 www.google.com                    # emulator DNS must resolve
+```
+
+If the proxy is set and you did not set it, ask whoever did before clearing it
+(`adb shell settings put global http_proxy :0`). An emulator that was booted on another network
+keeps that network's DNS servers: cold-boot it if DNS times out. Adding `10.0.2.2` to
+`global_http_proxy_exclusion_list` with `settings put` does **not** work at runtime. In A58 the
+app still sent `10.0.2.2` through the proxy after a force-stop. `ConnectivityService` also rewrites
+that setting itself whenever `http_proxy` changes.
+
+**"was cancelled" after every run is normal.** `SyncWorker` ends each run by enqueueing its own next
+tick under the same unique name with `ExistingWorkPolicy.REPLACE`, which cancels the run that is
+still finishing. So logcat shows `WM-WorkerWrapper: Work [...] was cancelled` with a
+`WorkerStoppedException` from `CancelWorkRunnable`/`EnqueueRunnable` on every run, successful or
+not. A cancellation is not why uploads fail. Look at the ingest server and the queue count instead.
+
 ## What the server shows you
 
 `received.json` records each upload: headers, whether the body was gzipped, and the decoded

@@ -6,7 +6,7 @@
 
 - **Objective:** sesi pengujian di emulator. **Blokir rilis terakhir (checklist no. 15) TUTUP**, dan
   dua cacat P0 ditemukan + diperbaiki + diverifikasi ulang di device (baris **A24**).
-- **Active feature:** none. **A57 ✅ 2026-12-16** (crash code names skip the PII patterns; committed and pushed to `master`, apm-docs `664c20c`). Before it: **A56 ✅** (`app_packages`, `db45ce0`). Before it: **A23 ✅ 2026-12-09** (`:app:uploadNativeSymbols`, checked end to end against apm-backend feat-031; commit `2c71569`, di-push ke `origin/master` 2026-12-09). Sebelumnya: A19/A50 (upload `mapping.txt` ke endpoint backend) — 🟠 2026-11-27: skrip CI diarahkan ke `POST /v1/apps/{id}/symbols?platform=android` + `X-APM-Upload-Token`, diuji ujung ke ujung terhadap `cmd/symbolupload` asli (upload, idempotent, 401, 409, server mati). **Belum di-commit** (aturan never auto-commit). Sisa: secret repo `APM_SYMBOL_UPLOAD_URL`/`APM_SYMBOL_UPLOAD_TOKEN`; retrace di backend (feat-029 separuh kedua); salin ulang `docs/01` dari apm-docs setelah perubahan §8 di sana di-commit.
+- **Active feature:** none. **A58 ✅ 2026-12-17** (emulator uploads: stale global proxy, no SDK change; committed and pushed to `master`). Before it: **A57 ✅ 2026-12-16** (crash code names skip the PII patterns; committed and pushed to `master`, apm-docs `664c20c`). Before it: **A56 ✅** (`app_packages`, `db45ce0`). Before it: **A23 ✅ 2026-12-09** (`:app:uploadNativeSymbols`, checked end to end against apm-backend feat-031; commit `2c71569`, di-push ke `origin/master` 2026-12-09). Sebelumnya: A19/A50 (upload `mapping.txt` ke endpoint backend) — 🟠 2026-11-27: skrip CI diarahkan ke `POST /v1/apps/{id}/symbols?platform=android` + `X-APM-Upload-Token`, diuji ujung ke ujung terhadap `cmd/symbolupload` asli (upload, idempotent, 401, 409, server mati). **Belum di-commit** (aturan never auto-commit). Sisa: secret repo `APM_SYMBOL_UPLOAD_URL`/`APM_SYMBOL_UPLOAD_TOKEN`; retrace di backend (feat-029 separuh kedua); salin ulang `docs/01` dari apm-docs setelah perubahan §8 di sana di-commit.
 - **Status:** A1–A22 ✅ kecuali **A19 🟠** · **A24 ✅** · **A30 ✅** · **A27 🟠** (JVM selesai + terbukti di device; native tanpa breadcrumbs menunggu keputusan) ·
   **A31 ✅** · **A35 ✅** · **A32 ✅** · **A33 ✅** · **A28 ✅** · **A29 ✅** · **A36 ✅** (2026-12-07) · **A40 ✅** · **A39 ✅** · **A23 ✅** (2026-12-09) · ⬜ **A34, A37, A42** · **A26 ✅** · **A38 ✅** · **A41 ✅** · **A43 ✅** (2026-10-22, `internal` + `explicitApi()`; di `origin/master` lewat `abf4166`) · **A49 ✅** (SEC-03b) · **A55 ✅** (2026-12-11, frame crash JVM dari `throwable.stackTrace`; cek device ulang belum). Checklist device (21 item): **18 ☑**, 1 separuh (no. 1, device fisik), 2 belum (no. 2 rooted, no. 6 OOM kill).
 - **Last verify:** `HARNESS_VERIFY: PASS (all)` 2026-12-09 setelah A23, unit test 0 gagal. Sebelumnya: `HARNESS_VERIFY: PASS (all)` · 616 unit test, 0 gagal (2026-11-27, setelah A44; `ApmBootstrapMarkersTest` + `SyncSchedulerTest` gagal sekali di satu run penuh lalu lulus di 4 run berikutnya — flake belum dijelaskan) · `connectedDebugAndroidTest` 12/12 (AVD API 36) · run perangkat vs apm-ingest 2026-10-06: checklist 4, 8, 9, 12, 17, 18 ☑; 10 ☑ setelah A46 · **A46 ✅ · A48 ✅** (menunggu review); 19, 20, 21 ◨; 6 tak bisa dibuat di AVD. Envelope sungguhan
@@ -170,3 +170,21 @@ every `SyncWorker` cancelled within ~0.5 s, 275 events queued; not diagnosed, se
 | APMKit `FEATURES.md` | 🟡 parity row | owner decision |
 
 Last verify (2026-12-16, A57): `./verify.sh all` → `HARNESS_VERIFY: PASS (all)`, 647 unit tests, 0 failures, lint clean.
+
+## 2026-12-17 A58 emulator uploads never reached the local ingest server
+
+Root cause: `emulator-5554` had a global proxy `192.168.30.25:9090` (set with `adb` 2026-12-14, other network). OkHttp honours it,
+so uploads went as `CONNECT 10.0.2.2:8443` to a proxy on the Mac, which cannot reach `10.0.2.2`. Not an SDK defect; no code change.
+Proven on the device with a logging test proxy (502, 0 POSTs, queue 277), then with the same proxy routing `10.0.2.2` to `127.0.0.1`
+(queue 277 → 0, 13 POSTs, 278 events). The proxy settings were restored to exactly their recorded values, and the test proxy and server were stopped.
+
+| File | What | Why |
+|---|---|---|
+| `TESTING-ON-DEVICE.md` | proxy + DNS check; "was cancelled" each run is the self-`REPLACE` | so the next device session checks it first |
+| `FEATURES.md` | A58 row | evidence |
+
+Emulator still has the stale proxy and broken DNS (`10.0.2.3` times out): uploads need the proxy cleared (ask the owner first) and a cold boot.
+Not done: the concurrency risk of `triggerNow` REPLACE during a running upload (two workers → duplicate batch). Unverified, follow-up.
+
+
+Last verify (2026-12-17, A58): `./verify.sh all` → `HARNESS_VERIFY: PASS (all)`. Docs-only change; committed and pushed to `master`.
