@@ -1,7 +1,30 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
 }
+
+/*
+ * A59: which backend the verification app talks to. Machine-local, from the gitignored `local.properties`, so
+ * a staging app key or upload token is never committed. Absent → the local HTTPS ingest server of
+ * TESTING-ON-DEVICE.md, exactly as before.
+ *
+ *   apm.ingestUrl=https://mapm.sg-edts.com/v1/ingest   # must be https (SEC-12)
+ *   apm.appKey=<keyctl issue <app>>                     # X-APM-Key; the backend takes the app from this key
+ *   apm.backendAppId=staging-app                        # the backend's app id, for the symbol upload URL
+ *   apmSymbolUploadUrl=https://mapm.sg-edts.com         # optional; -P / env still win
+ *   apmSymbolUploadToken=<keyctl upload-token issue>    # optional; -P / env still win
+ */
+val apmLocal: Properties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) file.inputStream().use { load(it) }
+}
+fun apmLocalSetting(key: String): String? = apmLocal.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
+fun String.asBuildConfigString(): String = "\"" + replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+val apmIngestUrl = apmLocalSetting("apm.ingestUrl") ?: "https://10.0.2.2:8443/v1/ingest"
+val apmAppKey = apmLocalSetting("apm.appKey") ?: "verifier-app-key"
 
 /*
  * The certificate the DEBUG build trusts so it can reach the local HTTPS ingest server in
@@ -62,6 +85,10 @@ android {
         versionCode = 1
         versionName = "1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // A59: see `apmLocal` above.
+        buildConfigField("String", "APM_INGEST_URL", apmIngestUrl.asBuildConfigString())
+        buildConfigField("String", "APM_APP_KEY", apmAppKey.asBuildConfigString())
     }
 
     // A9b Langkah 0 only: a JNI shim that faults for real, so xCrash's dumper can be tested
@@ -138,7 +165,17 @@ dependencies {
 
 // `01` §8 — symbol upload as a release gate (A19). The coordinates are read here, where AGP's
 // types resolve, and handed to the script.
-extra["apmSymbolsAppId"] = android.defaultConfig.applicationId
+// A59: the backend's app id (the one the app key belongs to), not necessarily the applicationId.
+extra["apmSymbolsAppId"] = apmLocalSetting("apm.backendAppId") ?: android.defaultConfig.applicationId
+// Upload URL/token from local.properties only when neither -P nor the environment gives one.
+for ((property, env) in listOf(
+    "apmSymbolUploadUrl" to "APM_SYMBOL_UPLOAD_URL",
+    "apmSymbolUploadToken" to "APM_SYMBOL_UPLOAD_TOKEN"
+)) {
+    val given = (findProperty(property) as String?)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(env)?.takeIf { it.isNotBlank() }
+    if (given == null) apmLocalSetting(property)?.let { extra[property] = it }
+}
 extra["apmSymbolsVersion"] = android.defaultConfig.versionName
 extra["apmSymbolsBuild"] = android.defaultConfig.versionCode.toString()
 apply(from = rootProject.file("gradle/scripts/symbol-upload.gradle.kts"))

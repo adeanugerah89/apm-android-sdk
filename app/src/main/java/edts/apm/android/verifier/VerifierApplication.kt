@@ -32,19 +32,13 @@ class VerifierApplication : Application() {
                 appId = BuildConfig.APPLICATION_ID,
                 appVersion = BuildConfig.VERSION_NAME,
                 appBuild = BuildConfig.VERSION_CODE.toString(),
-                // Points at a host that does not exist on purpose: the checklist items are about
-                // capture, queueing and fail-closed behaviour, none of which need a live backend.
-                // Uploads fail as transport failures and the data stays on disk — which is itself
-                // checklist item 4. Replace with a real ingest URL to exercise upload.
-                // Points at a host that does not exist, so upload fails and events stay on disk —
-                // which is itself checklist item 4.
-                //
-                // To exercise the real upload path instead, run the local HTTPS ingest server and
-                // change this to "https://10.0.2.2:8443/v1/ingest". The debug build already trusts
-                // that server's certificate (src/debug/res/xml/network_security_config.xml), which
-                // is how checklist items 5, 11, 13 and 15 were verified — see TESTING-ON-DEVICE.md.
-                ingestUrl = "https://10.0.2.2:8443/v1/ingest",
-                appKey = "verifier-app-key",
+                // A59: set per machine in the gitignored local.properties (`apm.ingestUrl`,
+                // `apm.appKey`; see app/build.gradle.kts). Without them: the local HTTPS ingest
+                // server of TESTING-ON-DEVICE.md, whose certificate the debug build trusts
+                // (src/debug/res/xml/network_security_config.xml). For the staging backend
+                // (https://mapm.sg-edts.com, office VPN only) set both, from the keyctl app key.
+                ingestUrl = BuildConfig.APM_INGEST_URL,
+                appKey = BuildConfig.APM_APP_KEY,
                 // MOB-26. Takes effect only in a debuggable build — the release APK below ignores
                 // it, which is the point of the requirement.
                 debugLogging = true
